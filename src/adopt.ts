@@ -8,6 +8,11 @@ export interface AdoptDeps {
 	deliver(entry: Entry<Child>, kind: ChildMessageKind, text: string): void;
 }
 
+export function failEntry(deps: AdoptDeps, entry: Entry<Child>, message: string): void {
+	deps.registry.mark(entry, "failed");
+	deps.deliver(entry, "failure", message);
+}
+
 export function adoptChild(deps: AdoptDeps, name: string, child: Child, state: ChildState = "running"): Entry<Child> {
 	const entry = deps.registry.add(name, child);
 	if (state !== "running") deps.registry.mark(entry, state);
@@ -24,8 +29,7 @@ export function adoptChild(deps: AdoptDeps, name: string, child: Child, state: C
 			deps.deliver(entry, "report", synopsis);
 		},
 		fail(message) {
-			deps.deliver(entry, "failure", message);
-			deps.registry.mark(entry, "failed");
+			failEntry(deps, entry, message);
 		},
 	});
 	return entry;

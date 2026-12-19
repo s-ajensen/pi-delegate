@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { loadShared } from "../src/environment.ts";
 import { HOTKEYS } from "../src/key.ts";
 import { createChild } from "../src/spawn.ts";
 import { makeChildWorld, type ChildWorld } from "./helpers/child-world.ts";
@@ -130,5 +131,84 @@ describe("pi-delegate across a second load of the extension", () => {
 		expect(offered[0]?.[0]).toMatch(/^       reader  finished /);
 		expect(offered[1]?.[0]).toMatch(/^       reader  finished /);
 		expect(opened).toBe(2);
+	});
+
+	test("reads delegate.json fresh on each spawn so edits take effect immediately", async () => {
+		const { extension, nextMessage } = await loadDelegate();
+		const delegate = extension.tools.get("delegate")!.definition;
+		const ctx = {
+			cwd: world.environment.cwd,
+			model: world.environment.model,
+			thinkingLevel: undefined,
+			sessionManager: { getSessionFile: () => "/parent.jsonl" },
+		};
+		await delegate.execute("call-1", { name: "before-edit", brief: "First task." }, undefined, undefined, ctx as never);
+
+		const catalog = (await loadShared({ cwd: world.environment.cwd, agentDir: world.environment.agentDir })).modelRuntime.getModels();
+		const chosen = catalog.find((model) => model.id !== world.environment.model.id)!;
+		writeFileSync(join(world.environment.agentDir, "delegate.json"), JSON.stringify({ model: `${chosen.provider}/${chosen.id}` }));
+
+		const delivered = nextMessage((message) => message.details.name === "after-edit");
+		await delegate.execute("call-2", { name: "after-edit", brief: "Second task." }, undefined, undefined, ctx as never);
+
+		expect((await delivered).details.model).toBe(chosen.id);
+	});
+
+	const seedSavedChild = async (name: string) => {
+		const catalog = (await loadShared({ cwd: world.environment.cwd, agentDir: world.environment.agentDir })).modelRuntime
+			.getModels()
+			.filter((model) => model.reasoning);
+		const savedModel = catalog[0]!;
+		const defaultModel = catalog.find((model) => model.id !== savedModel.id)!;
+
+		const disk = SessionManager.create(world.environment.cwd, undefined, { parentSession: "/parent.jsonl" });
+		disk.appendSessionInfo(`sub: ${name}`);
+		disk.appendModelChange(savedModel.provider, savedModel.id);
+		disk.appendThinkingLevelChange("high");
+		disk.appendMessage(fauxAssistantMessage(fauxToolCall("report", { synopsis: "Done." })));
+
+		writeFileSync(
+			join(world.environment.agentDir, "delegate.json"),
+			JSON.stringify({ model: `${defaultModel.provider}/${defaultModel.id}:low` }),
+		);
+		return savedModel;
+	};
+
+	test("reply revival preserves the child's saved model over delegate.json", async () => {
+		const { extension, nextMessage } = await loadDelegate();
+		const savedModel = await seedSavedChild("reader");
+		const ctx = {
+			cwd: world.environment.cwd,
+			model: world.environment.model,
+			thinkingLevel: undefined,
+			sessionManager: { getSessionFile: () => "/parent.jsonl" },
+		};
+		const delivered = nextMessage((message) => message.details.name === "reader");
+
+		await extension.tools.get("reply")!.definition.execute("call-1", { name: "reader", message: "Again." }, undefined, undefined, ctx as never);
+
+		expect((await delivered).details.model).toBe(savedModel.id);
+	});
+
+	test("/sub preserves the child's saved model over delegate.json when resuming an on-disk child", async () => {
+		const { extension, nextMessage } = await loadDelegate();
+		const savedModel = await seedSavedChild("reader");
+		const ctx = {
+			cwd: world.environment.cwd,
+			model: world.environment.model,
+			thinkingLevel: undefined,
+			sessionManager: { getSessionFile: () => "/parent.jsonl" },
+			ui: {
+				select: async (_title: string, options: string[]) => options.find((label) => label.includes("reader")),
+				custom: async () => {},
+				notify: () => {},
+			},
+		};
+
+		await extension.commands.get("sub")!.handler("", ctx as never);
+		const delivered = nextMessage((message) => message.details.name === "reader");
+		await extension.tools.get("reply")!.definition.execute("call-1", { name: "reader", message: "Again." }, undefined, undefined, ctx as never);
+
+		expect((await delivered).details.model).toBe(savedModel.id);
 	});
 });

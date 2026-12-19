@@ -105,13 +105,13 @@ describe("createChild", () => {
 		expect(log.stops).toEqual([]);
 	});
 
-	test("a child never gets delegate or reply, even when its extensions offer them", async () => {
+	test("a child never gets delegate, reply or exchange, even when its extensions offer them", async () => {
 		const offering = await makeChildWorld({
 			extensions: [
 				{
 					name: "offers-delegation",
 					factory: (pi) => {
-						for (const name of ["delegate", "reply", "harmless"]) {
+						for (const name of ["delegate", "reply", "exchange", "harmless"]) {
 							pi.registerTool({
 								name,
 								label: name,
@@ -132,6 +132,7 @@ describe("createChild", () => {
 			expect(names).toContain("report");
 			expect(names).not.toContain("delegate");
 			expect(names).not.toContain("reply");
+			expect(names).not.toContain("exchange");
 		} finally {
 			offering.dispose();
 		}

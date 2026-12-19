@@ -6,9 +6,7 @@ import {
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
-	type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
-import { readDefaults, type Defaults } from "./model.ts";
 import type { ChildEnvironment } from "./spawn.ts";
 
 export interface Home {
@@ -18,9 +16,6 @@ export interface Home {
 
 export interface Shared extends Home {
 	modelRuntime: ModelRuntime;
-	resourceLoader: ResourceLoader;
-	settingsManager: SettingsManager;
-	defaults: Defaults;
 }
 
 export interface Placement {
@@ -36,26 +31,21 @@ export async function loadShared(home: Home): Promise<Shared> {
 		modelsPath: join(home.agentDir, "models.json"),
 		refreshOnCreate: false,
 	});
-	const resourceLoader = new DefaultResourceLoader({ cwd: home.cwd, agentDir: home.agentDir });
-	await resourceLoader.reload();
-	return {
-		...home,
-		modelRuntime,
-		resourceLoader,
-		settingsManager: SettingsManager.create(home.cwd, home.agentDir),
-		defaults: readDefaults(home.agentDir),
-	};
+	return { ...home, modelRuntime };
 }
 
-export function buildEnvironment(shared: Shared, placement: Placement): ChildEnvironment {
+export async function buildEnvironment(shared: Shared, placement: Placement): Promise<ChildEnvironment> {
+	const settingsManager = SettingsManager.create(shared.cwd, shared.agentDir);
+	const resourceLoader = new DefaultResourceLoader({ cwd: shared.cwd, agentDir: shared.agentDir, settingsManager });
+	await resourceLoader.reload();
 	return {
 		cwd: shared.cwd,
 		agentDir: shared.agentDir,
 		modelRuntime: shared.modelRuntime,
 		model: placement.model,
 		thinkingLevel: placement.thinkingLevel,
-		resourceLoader: shared.resourceLoader,
-		settingsManager: shared.settingsManager,
+		resourceLoader,
+		settingsManager,
 		openSession: () =>
 			SessionManager.create(shared.cwd, placement.sessionDir, { parentSession: placement.parentSessionFile }),
 	};

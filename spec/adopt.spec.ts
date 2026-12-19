@@ -35,4 +35,30 @@ describe("adoptChild", () => {
 		await resumed.send("Human: again");
 		expect(entry.state).toBe("running");
 	});
+
+	test("releases the child's key before delivering a failure message", async () => {
+		const registry = createRegistry<Child>();
+		const child = await createChild(world.environment, { name: "finder", brief: "Find the thing." });
+		const seen: { kind: string; key: number | undefined; state: string; text: string }[] = [];
+		let delivered!: () => void;
+		const done = new Promise<void>((resolve) => (delivered = resolve));
+
+		adoptChild(
+			{
+				registry,
+				deliver(entry, kind, text) {
+					seen.push({ kind, key: entry.key, state: entry.state, text });
+					delivered();
+				},
+			},
+			"finder",
+			child,
+		);
+		await done;
+
+		expect(seen).toHaveLength(1);
+		expect(seen[0]?.kind).toBe("failure");
+		expect(seen[0]?.key).toBeUndefined();
+		expect(seen[0]?.state).toBe("failed");
+	});
 });

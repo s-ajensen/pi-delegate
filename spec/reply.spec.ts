@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { adoptChild } from "../src/adopt.ts";
 import { watch } from "../src/attention.ts";
+import type { ChildMessageKind } from "../src/deliver.ts";
 import { createRegistry, type Entry } from "../src/registry.ts";
 import { defineReplyTool } from "../src/reply.ts";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { makeChildWorld, type ChildWorld } from "./helpers/child-world.ts";
 
 const ctx = { model: { id: "claude-fable-5-1" } } as never;
 const noRevival = async () => undefined;
+const ignoreDeliver = () => {};
 
 function untilAgentEnd(child: Child): Promise<void> {
 	return new Promise((resolve) => {
@@ -31,19 +33,19 @@ describe("reply tool", () => {
 	afterEach(() => world.dispose());
 
 	test("refuses a key nobody holds", async () => {
-		const tool = defineReplyTool({ registry: createRegistry<Child>(), revive: noRevival });
+		const tool = defineReplyTool({ registry: createRegistry<Child>(), deliver: ignoreDeliver, revive: noRevival });
 
 		expect(tool.execute("c", { key: 9, message: "hi" }, undefined, undefined, ctx)).rejects.toThrow("alt+9");
 	});
 
 	test("refuses a name nobody has, in memory or on disk", async () => {
-		const tool = defineReplyTool({ registry: createRegistry<Child>(), revive: noRevival });
+		const tool = defineReplyTool({ registry: createRegistry<Child>(), deliver: ignoreDeliver, revive: noRevival });
 
 		expect(tool.execute("c", { name: "ghost", message: "hi" }, undefined, undefined, ctx)).rejects.toThrow('"ghost"');
 	});
 
 	test("refuses when neither key nor name is given", async () => {
-		const tool = defineReplyTool({ registry: createRegistry<Child>(), revive: noRevival });
+		const tool = defineReplyTool({ registry: createRegistry<Child>(), deliver: ignoreDeliver, revive: noRevival });
 
 		expect(tool.execute("c", { message: "hi" }, undefined, undefined, ctx)).rejects.toThrow("key");
 	});
@@ -53,7 +55,7 @@ describe("reply tool", () => {
 		const child = await createChild(world.environment, { name: "finder", brief: "Find the thing." });
 		const entry = registry.add("finder", child);
 		watch(entry);
-		const tool = defineReplyTool({ registry, revive: noRevival });
+		const tool = defineReplyTool({ registry, deliver: ignoreDeliver, revive: noRevival });
 
 		expect(tool.execute("c", { key: entry.key, message: "hi" }, undefined, undefined, ctx)).rejects.toThrow("watching");
 	});
@@ -64,7 +66,7 @@ describe("reply tool", () => {
 		const child = await createChild(world.environment, { name: "finder", brief: "Find the thing." });
 		const entry = registry.add("finder", child);
 		const ended = untilAgentEnd(child);
-		const tool = defineReplyTool({ registry, revive: noRevival });
+		const tool = defineReplyTool({ registry, deliver: ignoreDeliver, revive: noRevival });
 
 		await tool.execute("c", { key: entry.key, message: "Proceed." }, undefined, undefined, ctx);
 		await ended;
@@ -76,11 +78,11 @@ describe("reply tool", () => {
 		world.faux.setResponses([fauxAssistantMessage(fauxText("Done.")), fauxAssistantMessage(fauxText("More."))]);
 		const registry = createRegistry<Child>();
 		const child = await createChild(world.environment, { name: "finder", brief: "Find the thing." });
-		const entry = adoptChild({ registry, deliver: () => {} }, "finder", child);
+		const entry = adoptChild({ registry, deliver: ignoreDeliver }, "finder", child);
 		await untilAgentEnd(child);
 		registry.mark(entry, "reported");
 		const ended = untilAgentEnd(child);
-		const tool = defineReplyTool({ registry, revive: noRevival });
+		const tool = defineReplyTool({ registry, deliver: ignoreDeliver, revive: noRevival });
 
 		await tool.execute("c", { name: "finder", message: "One more thing." }, undefined, undefined, ctx);
 		await ended;
@@ -105,9 +107,9 @@ describe("reply tool", () => {
 		const revive = async (name: string): Promise<Entry<Child>> => {
 			revived.push(name);
 			child = await resumeChild(onDisk, file);
-			return adoptChild({ registry, deliver: () => {} }, name, child, "reported");
+			return adoptChild({ registry, deliver: ignoreDeliver }, name, child, "reported");
 		};
-		const tool = defineReplyTool({ registry, revive });
+		const tool = defineReplyTool({ registry, deliver: ignoreDeliver, revive });
 
 		await tool.execute("c", { name: "finder", message: "Again." }, undefined, undefined, ctx);
 		await untilAgentEnd(child!);
@@ -115,5 +117,33 @@ describe("reply tool", () => {
 		expect(revived).toEqual(["finder"]);
 		expect(lastUserText(child!)).toContain("Again.");
 		expect(registry.byName("finder")?.key).toBe(1);
+	});
+
+	test("marks the child failed and delivers a failure when send rejects", async () => {
+		const registry = createRegistry<Child>();
+		const unknownModel = { ...world.environment.model, provider: "nowhere" };
+		const child = await createChild({ ...world.environment, model: unknownModel }, { name: "finder", brief: "Find." });
+		const entry = registry.add("finder", child);
+		const delivered: { kind: ChildMessageKind; key: number | undefined; state: string; text: string }[] = [];
+		let wake!: () => void;
+		const failed = new Promise<void>((resolve) => (wake = resolve));
+		const tool = defineReplyTool({
+			registry,
+			revive: noRevival,
+			deliver(failedEntry, kind, text) {
+				delivered.push({ kind, key: failedEntry.key, state: failedEntry.state, text });
+				wake();
+			},
+		});
+
+		await tool.execute("c", { key: entry.key, message: "Proceed." }, undefined, undefined, ctx);
+		await failed;
+
+		expect(delivered).toHaveLength(1);
+		expect(delivered[0]?.kind).toBe("failure");
+		expect(delivered[0]?.key).toBeUndefined();
+		expect(delivered[0]?.state).toBe("failed");
+		expect(delivered[0]?.text).toContain("nowhere");
+		expect(registry.running()).toEqual([]);
 	});
 });

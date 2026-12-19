@@ -13,7 +13,7 @@ import { defineDelegateTool } from "./delegate.ts";
 import { buildChildMessage, CHILD_MESSAGE_TYPE, type ChildMessage, type ChildMessageKind } from "./deliver.ts";
 import { buildEnvironment, loadShared, type Shared } from "./environment.ts";
 import { HOTKEYS } from "./key.ts";
-import { chooseModel } from "./model.ts";
+import { chooseModel, chooseRevivedModel, readDefaults, readSavedModelPattern, type Choice } from "./model.ts";
 import { ChildOverlay, MOUSE_OFF, OVERLAY_OPTIONS } from "./overlay.ts";
 import { pickOne } from "./pick.ts";
 import { createRegistry, type Entry } from "./registry.ts";
@@ -78,14 +78,27 @@ export default function (pi: ExtensionAPI) {
 		return findChildren(await SessionManager.list(ctx.cwd), parentFile);
 	};
 
-	const environmentFor = async (ctx: ExtensionContext, modelPattern: string | undefined): Promise<ChildEnvironment> => {
+	const environmentWithChoice = async (
+		ctx: ExtensionContext,
+		resolve: (shared: Shared, parent: Choice) => Promise<Choice>,
+	): Promise<ChildEnvironment> => {
 		if (!ctx.model) throw new Error("No model is selected, so no subagent can start.");
 		const shared = await sharedFor(ctx);
-		const parent = { model: ctx.model, thinkingLevel: ctx.thinkingLevel };
-		return buildEnvironment(shared, {
-			...(await chooseModel(modelPattern ?? shared.defaults.model, parent, shared.modelRuntime)),
-			parentSessionFile: ctx.sessionManager.getSessionFile(),
-		});
+		const choice = await resolve(shared, { model: ctx.model, thinkingLevel: ctx.thinkingLevel });
+		return buildEnvironment(shared, { ...choice, parentSessionFile: ctx.sessionManager.getSessionFile() });
+	};
+
+	const environmentFor = (ctx: ExtensionContext, modelPattern: string | undefined): Promise<ChildEnvironment> =>
+		environmentWithChoice(ctx, (shared, parent) =>
+			chooseModel(modelPattern ?? readDefaults(shared.agentDir).model, parent, shared.modelRuntime),
+		);
+
+	const reviveChild = async (ctx: ExtensionContext, name: string, path: string): Promise<Entry<Child>> => {
+		const saved = readSavedModelPattern(SessionManager.open(path).getBranch());
+		const environment = await environmentWithChoice(ctx, (shared, parent) =>
+			chooseRevivedModel(saved, () => readDefaults(shared.agentDir).model, parent, shared.modelRuntime),
+		);
+		return adoptChild({ registry, deliver }, name, await resumeChild(environment, path), "reported");
 	};
 
 	pi.registerTool(
@@ -98,12 +111,13 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool(
 		defineReplyTool({
 			registry,
+			deliver,
 			revive: async (name, ctx) => {
 				const match = (await childrenOnDisk(ctx))
 					.filter((child) => child.name === name)
 					.sort((a, b) => b.modified.getTime() - a.modified.getTime())[0];
 				if (!match) return undefined;
-				return adoptChild({ registry, deliver }, name, await resumeChild(await environmentFor(ctx, undefined), match.path), "reported");
+				return reviveChild(ctx, name, match.path);
 			},
 		}),
 	);
@@ -154,9 +168,7 @@ export default function (pi: ExtensionAPI) {
 			if (rows.length === 0) return ctx.ui.notify("No subagents belong to this session.", "info");
 			const row = await pickOne(rows, (options: string[]) => ctx.ui.select("Subagents", options));
 			if (!row) return;
-			const entry =
-				row.live ??
-				adoptChild({ registry, deliver }, row.name, await resumeChild(await environmentFor(ctx, undefined), row.path!), "reported");
+			const entry = row.live ?? (await reviveChild(ctx, row.name, row.path!));
 			await scopeInto(ctx, entry);
 		},
 	});

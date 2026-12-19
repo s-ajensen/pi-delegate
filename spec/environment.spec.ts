@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider } from "@earendil-works/pi-ai";
@@ -12,25 +12,17 @@ describe("environment", () => {
 	});
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-	test("loadShared reads its resources from the given agent dir", async () => {
+	test("loadShared loads the model runtime for the given home", async () => {
 		const shared = await loadShared({ cwd: root, agentDir: root });
 
-		expect(shared.resourceLoader.getExtensions().extensions).toEqual([]);
+		expect(shared.cwd).toBe(root);
+		expect(shared.agentDir).toBe(root);
 		expect(shared.modelRuntime.getModels()).toBeArray();
-		expect(shared.defaults).toEqual({});
-	});
-
-	test("loadShared picks up the configured default model", async () => {
-		writeFileSync(join(root, "delegate.json"), JSON.stringify({ model: "faux/faux-1:medium" }));
-
-		const shared = await loadShared({ cwd: root, agentDir: root });
-
-		expect(shared.defaults).toEqual({ model: "faux/faux-1:medium" });
 	});
 
 	test("buildEnvironment opens child sessions under the session dir, linked to the parent", async () => {
 		const shared = await loadShared({ cwd: root, agentDir: root });
-		const environment = buildEnvironment(shared, {
+		const environment = await buildEnvironment(shared, {
 			model: fauxProvider().getModel(),
 			thinkingLevel: "medium",
 			parentSessionFile: "/elsewhere/parent.jsonl",
@@ -44,5 +36,23 @@ describe("environment", () => {
 		expect(session.getSessionFile()).toStartWith(join(root, "sessions"));
 		expect(environment.cwd).toBe(root);
 		expect(environment.thinkingLevel).toBe("medium");
+		expect(environment.resourceLoader.getExtensions().extensions).toEqual([]);
+	});
+
+	test("buildEnvironment isolates resourceLoader and settingsManager per child while sharing modelRuntime", async () => {
+		const shared = await loadShared({ cwd: root, agentDir: root });
+		const placement = {
+			model: fauxProvider().getModel(),
+			thinkingLevel: undefined,
+			parentSessionFile: "/elsewhere/parent.jsonl",
+			sessionDir: join(root, "sessions"),
+		};
+
+		const first = await buildEnvironment(shared, placement);
+		const second = await buildEnvironment(shared, placement);
+
+		expect(first.modelRuntime).toBe(second.modelRuntime);
+		expect(first.resourceLoader).not.toBe(second.resourceLoader);
+		expect(first.settingsManager).not.toBe(second.settingsManager);
 	});
 });

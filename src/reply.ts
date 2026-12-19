@@ -1,14 +1,14 @@
 import { defineTool, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { failEntry, type AdoptDeps } from "./adopt.ts";
 import { prefixOrchestrator } from "./deliver.ts";
 import { hotkey } from "./key.ts";
-import type { Entry, Registry } from "./registry.ts";
+import type { Entry } from "./registry.ts";
 import { renderNothing, renderReplyCall } from "./render.ts";
 import type { Child } from "./spawn.ts";
 import { REPLY_TOOL } from "./tools.ts";
 
-export interface ReplyDeps {
-	registry: Registry<Child>;
+export interface ReplyDeps extends AdoptDeps {
 	revive(name: string, ctx: ExtensionContext): Promise<Entry<Child> | undefined>;
 }
 
@@ -34,7 +34,9 @@ export function defineReplyTool(deps: ReplyDeps): ToolDefinition {
 			const entry = await locate(deps, params, ctx);
 			if (entry.watched) throw new Error(`The human is watching subagent "${entry.name}"; do not reply now.`);
 			const model = ctx.model?.id ?? "unknown model";
-			entry.child.send(prefixOrchestrator(model, params.message)).catch(() => {});
+			entry.child
+				.send(prefixOrchestrator(model, params.message))
+				.catch((error) => failEntry(deps, entry, error instanceof Error ? error.message : String(error)));
 			return { content: [{ type: "text", text: `Delivered to subagent "${entry.name}".` }], details: undefined };
 		},
 	}) as ToolDefinition;
