@@ -34,9 +34,11 @@ describe("buildChildMessage", () => {
 		expect(buildChildMessage(finished, "failure", "No key.").content).not.toContain(REVIEW_REMINDER);
 	});
 
-	test("the reminder points at the review prompt and names the report a claim", () => {
-		expect(REVIEW_REMINDER).toContain("~/.pi/agent/prompts/review.md");
-		expect(REVIEW_REMINDER).toContain("claim");
+	test("the reminder directs a git audit via the delegate skill and names the report a claim", () => {
+		expect(REVIEW_REMINDER).toBe(
+			"If this subagent modified files, audit `git status` and `git diff` directly before speaking to the human " +
+				"(see the `delegate` skill). The report above is a claim, not evidence.",
+		);
 	});
 });
 

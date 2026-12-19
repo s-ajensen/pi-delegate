@@ -21,8 +21,8 @@ export interface ChildMessage {
 const VERBS: Record<ChildMessageKind, string> = { report: "reports", stop: "says", failure: "failed" };
 
 export const REVIEW_REMINDER =
-	"Before saying anything to the human about this work, audit the tree as " +
-	"`~/.pi/agent/prompts/review.md` describes. The report above is a claim.";
+	"If this subagent modified files, audit `git status` and `git diff` directly before speaking to the human " +
+	"(see the `delegate` skill). The report above is a claim, not evidence.";
 
 export function describeSource(source: Pick<ChildSource, "key" | "name" | "model">): string {
 	const parts = [source.key === undefined ? undefined : hotkey(source.key), source.model].filter((p) => p !== undefined);
